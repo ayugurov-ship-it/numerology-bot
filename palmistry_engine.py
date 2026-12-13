@@ -108,9 +108,19 @@ def render_palm_overlay(image_bytes: bytes, analysis: dict[str, Any]) -> bytes:
     draw = ImageDraw.Draw(image, "RGBA")
     width, height = image.size
     stroke = max(4, round(min(width, height) * 0.006))
-    try:
-        font = ImageFont.truetype("DejaVuSans.ttf", max(14, round(min(width, height) * 0.022)))
-    except OSError:
+    font = None
+    font_size = max(14, round(min(width, height) * 0.022))
+    for font_path in (
+        "DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+    ):
+        try:
+            font = ImageFont.truetype(font_path, font_size)
+            break
+        except OSError:
+            continue
+    if font is None:
         font = ImageFont.load_default()
     for key, (label, color) in LINE_META.items():
         item = (analysis.get("lines") or {}).get(key, {})
@@ -124,7 +134,8 @@ def render_palm_overlay(image_bytes: bytes, analysis: dict[str, Any]) -> bytes:
         for x, y in coords:
             draw.ellipse((x-radius, y-radius, x+radius, y+radius), fill=(*color, 245))
         x, y = coords[0]
-        tag = f"{label} · {round(float(item.get('confidence', 0))*100)}%"
+        confidence_label = f"{round(float(item.get('confidence', 0))*100)}%"
+        tag = f"{label} · {confidence_label}" if getattr(font, "path", None) else f"{key.title()} · {confidence_label}"
         box = draw.textbbox((0, 0), tag, font=font)
         pad = 5
         box_w, box_h = box[2]-box[0]+pad*2, box[3]-box[1]+pad*2
