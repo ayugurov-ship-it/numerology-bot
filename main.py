@@ -13,6 +13,7 @@ from collections import defaultdict
 import random
 import re
 import time
+from io import BytesIO
 from functools import wraps
 from contextlib import asynccontextmanager
 import contextlib
@@ -43,6 +44,7 @@ from agents.forecast_qa import (
     remove_unverified_lunar_sequence_sentences,
 )
 from payments.crypto_pay import create_test_invoice, get_invoice, get_me, CryptoPayError
+from palmistry_engine import analyze_palm_image, render_palm_overlay
 
 from fastapi import FastAPI, Request, HTTPException, BackgroundTasks, Depends
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -432,7 +434,16 @@ GROQ_SYSTEM_PROMPTS = {
 Отдельно отмечай логические противоречия и повторяющиеся общие фразы.
 Если факт не подтверждается картой, считай это ошибкой.
 Отвечай кратко и строго в формате VERDICT: PASS или VERDICT: FAIL, затем ISSUES.
-{_LANG_RULE}"""
+{_LANG_RULE}""",
+
+    "palmistry": """Ты — автор бережного развлекательного разбора ладони в традиции хиромантии.
+Опирайся ТОЛЬКО на наблюдения и линии, переданные в данных распознавания. Не выдумывай отсутствующие линии,
+форму ладони или особенности пальцев. Если линия не распознана, прямо скажи об этом.
+Трактовки обозначай как традиционные символические значения, а не научные факты.
+Не делай выводов о здоровье, продолжительности жизни, диагнозах, беременности, смерти или неизбежном будущем.
+Пиши по-русски, уважительно, без категоричных утверждений и запугивания.
+Структура: качество снимка; распознанные линии (каждая отдельно); общий символический портрет;
+как улучшить фотографию для повторного анализа. Не называй анализ достоверной психологической оценкой."""
 }
 
 # =====================
@@ -793,6 +804,7 @@ def main_menu(user_id: int = None):
         [KeyboardButton(text="🔮 Мой профиль")],
         [KeyboardButton(text="🔮 Гороскоп"), KeyboardButton(text="🔢 Нумерология")],
         [KeyboardButton(text="💞 Совместимость")],
+        [KeyboardButton(text="🖐 Хиромантия")],
         [KeyboardButton(text="📅 Изменить дату")],
         [KeyboardButton(text="🌌 Натальный портрет"), KeyboardButton(text="✨ Карта дня")]
     ]
@@ -1454,6 +1466,121 @@ async def birth_date(callback: types.CallbackQuery):
     else:
         await process_profile(callback.message, date_str)
 
+
+
+@router.message(lambda m: m.text == "🖐 Хиромантия")
+async def palmistry_start(m: Message):
+    user_id = str(m.from_user.id)
+    user = storage.users.setdefault(user_id, {})
+    user["awaiting_palm_photo"] = True
+    await storage.save_all(force=True)
+    await m.answer(
+        "🖐 *Хиромантия — тестовый режим*\\n\\n"
+        "Пришлите фотографию раскрытой ладони внутренней стороной к камере. "
+        "Лучше фотографировать при ровном дневном свете, без фильтров и бликов. "
+        "Положите руку на однотонный фон, полностью покажите ладонь и запястье.\\n\\n"
+        "Я попробую распознать основные линии, отмечу найденные на фотографии "
+        "и подготовлю символическую трактовку. Это развлекательный разбор, не научная "
+        "или медицинская оценка.",
+        parse_mode="Markdown",
+        reply_markup=main_menu(m.from_user.id),
+    )
+
+
+@router.message(lambda m: bool(m.photo))
+async def palmistry_photo_handler(m: Message):
+    user_id = str(m.from_user.id)
+    user = storage.users.setdefault(user_id, {})
+    if not user.get("awaiting_palm_photo"):
+        await m.answer("Чтобы проверить хиромантию, сначала нажмите «🖐 Хиромантия» в меню.")
+        return
+
+    user["awaiting_palm_photo"] = False
+    await storage.save_all(force=True)
+    photo = m.photo[-1]
+    if photo.file_size and photo.file_size > 15 * 1024 * 1024:
+        await m.answer("Фотография слишком большая. Отправьте обычное фото ладони.")
+        return
+
+    status = await m.answer("🔎 Изучаю фотографию ладони. Обычно это занимает до минуты…")
+    try:
+        telegram_file = await bot.get_file(photo.file_id)
+        image_buffer = BytesIO()
+        await bot.download_file(telegram_file.file_path, destination=image_buffer)
+        image_bytes = image_buffer.getvalue()
+        if not image_bytes:
+            raise RuntimeError("Не удалось скачать фотографию из Telegram.")
+
+        analysis = await analyze_palm_image(image_bytes)
+        if not analysis.get("is_open_palm"):
+            await status.edit_text(
+                "Не удалось уверенно распознать раскрытую ладонь.\\n\\n"
+                + str(analysis.get("reason") or "Попробуйте сделать новый снимок.")
+                + "\\n\\nПокажите внутреннюю сторону ладони целиком, уберите блики и держите камеру прямо."
+            )
+            user["awaiting_palm_photo"] = True
+            await storage.save_all(force=True)
+            return
+
+        visible = [key for key, item in analysis.get("lines", {}).items() if item.get("visible")]
+        primary = [key for key in ("heart", "head", "life") if key in visible]
+        if len(primary) < 2:
+            await status.edit_text(
+                "Ладонь распознана, но основные линии на снимке видны недостаточно чётко. "
+                "Попробуйте переснять при дневном свете, без теней и бликов, чтобы ладонь занимала большую часть кадра."
+            )
+            user["awaiting_palm_photo"] = True
+            await storage.save_all(force=True)
+            return
+
+        annotated = render_palm_overlay(image_bytes, analysis)
+        await status.delete()
+        await m.answer_photo(
+            photo=types.BufferedInputFile(annotated, filename="soulcode-palmistry.jpg"),
+            caption="🖐 Разметка линий, которые удалось распознать на фотографии. Проценты — оценка уверенности модели, а не точность хиромантии.",
+        )
+
+        labels = {"heart": "Линия сердца", "head": "Линия головы", "life": "Линия жизни",
+                  "fate": "Линия судьбы", "sun": "Линия солнца", "mercury": "Линия Меркурия"}
+        lines_data = []
+        for key, item in analysis.get("lines", {}).items():
+            if item.get("visible"):
+                lines_data.append(
+                    f"{labels[key]}: уверенность распознавания {item['confidence']:.0%}; "
+                    f"визуальное наблюдение: {item.get('visual_observation') or 'без дополнительных комментариев'}."
+                )
+        prompt = (
+            "Подготовь подробный, но осторожный развлекательный разбор ладони на русском языке.\\n"
+            f"Качество фотографии: {analysis.get('image_quality')}.\\n"
+            f"Наблюдение модели: {analysis.get('overall_observation')}.\\n"
+            "Распознанные линии:\\n" + "\\n".join(lines_data) + "\\n\\n"
+            "Не делай выводов о здоровье, продолжительности жизни, диагнозах или неизбежных событиях. "
+            "Не выдавай символические трактовки за факты. Не придумывай характеристики, которых нет в наблюдениях. "
+            "Если данных мало, прямо укажи ограничения."
+        )
+        report = await ask_groq(prompt, "palmistry")
+        if not report or report.startswith("🔮 Произошла ошибка"):
+            raise RuntimeError("Не удалось подготовить текстовую интерпретацию.")
+        for offset in range(0, len(report), 3800):
+            await m.answer(report[offset:offset + 3800], reply_markup=main_menu(m.from_user.id))
+        await PersonalizationEngine.update_user_profile(
+            m.from_user.id, "palmistry_photo_analysis",
+            {"visible_lines": visible, "image_quality": analysis.get("image_quality")},
+        )
+        storage.stats.setdefault("popular_features", {})
+        storage.stats["popular_features"]["palmistry"] = storage.stats["popular_features"].get("palmistry", 0) + 1
+        await storage.save_all(force=True)
+    except Exception as exc:
+        logger.exception("Palmistry photo analysis failed: %s", exc)
+        try:
+            await status.edit_text(
+                "Не получилось обработать фотографию. Проверьте подключение и попробуйте ещё раз. "
+                "Если ошибка повторится, сообщите администратору."
+            )
+        except Exception:
+            await m.answer("Не получилось обработать фотографию. Попробуйте ещё раз позже.")
+        user["awaiting_palm_photo"] = True
+        await storage.save_all(force=True)
 
 @router.message(lambda m: m.text == "📅 Изменить дату")
 async def change_birth_date(m: Message):
