@@ -1499,6 +1499,8 @@ async def palmistry_photo_handler(m: Message):
     await storage.save_all(force=True)
     photo = m.photo[-1]
     if photo.file_size and photo.file_size > 15 * 1024 * 1024:
+        user["awaiting_palm_photo"] = True
+        await storage.save_all(force=True)
         await m.answer("Фотография слишком большая. Отправьте обычное фото ладони.")
         return
 
