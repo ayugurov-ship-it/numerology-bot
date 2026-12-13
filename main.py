@@ -1615,7 +1615,7 @@ async def premium_status_handler(m: Message):
 
     if subscription_end and subscription_end > now:
         status_text = (
-            "💎 *SoulCode Premium активен*\\n"
+            "💎 *SoulCode Premium активен*\n"
             f"Доступ до: {subscription_end.astimezone().strftime('%d.%m.%Y %H:%M')}"
         )
     elif trial_end and trial_end > now:
@@ -1623,8 +1623,8 @@ async def premium_status_handler(m: Message):
         days = max(0, remaining.days)
         hours = max(0, remaining.seconds // 3600)
         status_text = (
-            "🎁 *Ваш пробный период активен*\\n"
-            f"Осталось: {days} дн. {hours} ч.\\n"
+            "🎁 *Ваш пробный период активен*\n"
+            f"Осталось: {days} дн. {hours} ч.\n"
             f"Окончание: {trial_end.astimezone().strftime('%d.%m.%Y %H:%M')}"
         )
     else:
@@ -1632,7 +1632,7 @@ async def premium_status_handler(m: Message):
 
     await storage.save_all(force=True)
     await m.answer(
-        status_text + "\\n\\n"
+        status_text + "\n\n"
         "Модель SoulCode: подписка на месяц или год, а также отдельная покупка анализов. "
         "Платёжные тарифы будут опубликованы после утверждения цен.",
         parse_mode="Markdown",
