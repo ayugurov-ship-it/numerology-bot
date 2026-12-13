@@ -43,7 +43,7 @@ from agents.forecast_qa import (
     remove_unverified_lunar_sequence_sentences,
 )
 from payments.crypto_pay import create_test_invoice, get_invoice, get_me, CryptoPayError
-from billing import ensure_trial, parse_datetime, access_status
+from billing import ensure_trial, parse_datetime, access_status, grant_subscription, grant_analysis_credit
 
 from fastapi import FastAPI, Request, HTTPException, BackgroundTasks, Depends
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -90,6 +90,11 @@ PORT = int(os.getenv("PORT", 8000))
 USE_POLLING = os.getenv("USE_POLLING", "false").lower() == "true"
 # Telegram Stars price for the full natal chart. XTR = Telegram Stars.
 NATAL_FULL_STARS = int(os.getenv("NATAL_FULL_STARS", "250"))
+SOULCODE_PREMIUM_MONTHLY_STARS = int(os.getenv("SOULCODE_PREMIUM_MONTHLY_STARS", "0"))
+SOULCODE_PREMIUM_YEARLY_STARS = int(os.getenv("SOULCODE_PREMIUM_YEARLY_STARS", "0"))
+SOULCODE_PALMISTRY_STARS = int(os.getenv("SOULCODE_PALMISTRY_STARS", "0"))
+SOULCODE_NUMEROLOGY_REPORT_STARS = int(os.getenv("SOULCODE_NUMEROLOGY_REPORT_STARS", "0"))
+SOULCODE_NATAL_REPORT_STARS = int(os.getenv("SOULCODE_NATAL_REPORT_STARS", "0"))
 
 # Rate limiting
 limiter = Limiter(key_func=get_remote_address)
@@ -1275,7 +1280,7 @@ async def stars_pre_checkout(pre_checkout_query: types.PreCheckoutQuery):
     expected_user = int(order.get("user_id", 0))
     if (
         expected_user != pre_checkout_query.from_user.id
-        or order.get("product") != "natal_full"
+        or order.get("product") not in ({"natal_full"} | set(soulcode_billing_catalog().keys()))
         or order.get("currency") != "XTR"
         or int(order.get("amount", 0)) != int(pre_checkout_query.total_amount)
     ):
@@ -1346,6 +1351,30 @@ async def stars_successful_payment(message: Message):
     order["paid_at"] = datetime.now().isoformat()
     order["telegram_payment_charge_id"] = payment.telegram_payment_charge_id
     await _save_payment_order(payload, order)
+
+    if order.get("product") != "natal_full":
+        user = storage.users.setdefault(str(user_id), {})
+        product = order["product"]
+        if product in {"premium_monthly", "premium_yearly"}:
+            expires = grant_subscription(user, product)
+            confirmation = (
+                "💎 *SoulCode Premium активирован!*\\n"
+                f"Доступ действует до {expires.astimezone().strftime('%d.%m.%Y %H:%M')}."
+            )
+        else:
+            grant_analysis_credit(user, product, 1)
+            confirmation = (
+                "✅ *Покупка подтверждена!*\\n"
+                f"Добавлен один доступ к продукту: {product}."
+            )
+        await storage.save_all(force=True)
+        await PersonalizationEngine.update_user_profile(
+            user_id,
+            "soulcode_purchase_confirmed",
+            {"product": product, "amount": payment.total_amount, "payload": payload},
+        )
+        await message.answer(confirmation, parse_mode="Markdown", reply_markup=main_menu(user_id))
+        return
 
     await PersonalizationEngine.update_user_profile(
         user_id,
@@ -1604,6 +1633,54 @@ async def start(m: Message):
     await m.answer(welcome_text, reply_markup=main_menu(user_id))
     await PersonalizationEngine.update_user_profile(user_id, "start")
 
+def soulcode_billing_catalog():
+    return {
+        "premium_monthly": ("Premium на 30 дней", SOULCODE_PREMIUM_MONTHLY_STARS, "subscription"),
+        "premium_yearly": ("Premium на 365 дней", SOULCODE_PREMIUM_YEARLY_STARS, "subscription"),
+        "palmistry": ("Отдельный анализ ладони", SOULCODE_PALMISTRY_STARS, "credit"),
+        "numerology_report": ("Расширенный нумерологический отчёт", SOULCODE_NUMEROLOGY_REPORT_STARS, "credit"),
+        "natal_report": ("Отдельный натальный отчёт", SOULCODE_NATAL_REPORT_STARS, "credit"),
+    }
+
+
+@router.callback_query(lambda c: c.data and c.data.startswith("soulcode_buy:"))
+async def soulcode_buy_product(callback: types.CallbackQuery):
+    await callback.answer()
+    product = callback.data.split(":", 1)[1]
+    catalog = soulcode_billing_catalog()
+    item = catalog.get(product)
+    if not item or item[1] <= 0:
+        await callback.message.answer("Покупка этого продукта пока недоступна. Стоимость ещё не настроена.")
+        return
+
+    title, amount, product_type = item
+    user_id = callback.from_user.id
+    payload = f"soulcode:{product}:{user_id}:{uuid4().hex}"
+    await _save_payment_order(payload, {
+        "user_id": user_id,
+        "product": product,
+        "product_type": product_type,
+        "currency": "XTR",
+        "amount": amount,
+        "status": "pending",
+        "created_at": datetime.now().astimezone().isoformat(),
+    })
+    try:
+        await bot.send_invoice(
+            chat_id=user_id,
+            title=title,
+            description="Покупка цифрового продукта SoulCode.",
+            payload=payload,
+            currency="XTR",
+            prices=[types.LabeledPrice(label=title, amount=amount)],
+        )
+    except Exception as exc:
+        _payment_orders().pop(payload, None)
+        await storage.save_all(force=True)
+        logger.exception("[SOULCODE BILLING] invoice creation failed: %s", exc)
+        await callback.message.answer("Не удалось создать счёт. Попробуйте позже.")
+
+
 @router.message(lambda m: m.text == "💎 SoulCode Premium")
 async def premium_status_handler(m: Message):
     user_id = str(m.from_user.id)
@@ -1630,13 +1707,21 @@ async def premium_status_handler(m: Message):
     else:
         status_text = "Пробный период завершён. Для доступа к расширенным анализам потребуется подписка или отдельная покупка."
 
+    rows = []
+    for product, (title, amount, _kind) in soulcode_billing_catalog().items():
+        if amount > 0:
+            rows.append([InlineKeyboardButton(
+                text=f"{title} — {amount} ⭐",
+                callback_data=f"soulcode_buy:{product}",
+            )])
+    keyboard = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+    if not rows:
+        status_text += "\\n\\nПлатные предложения скоро появятся. Цены пока настраиваются."
     await storage.save_all(force=True)
     await m.answer(
-        status_text + "\n\n"
-        "Модель SoulCode: подписка на месяц или год, а также отдельная покупка анализов. "
-        "Платёжные тарифы будут опубликованы после утверждения цен.",
+        status_text + "\\n\\nПодписка и отдельные покупки доступны после настройки стоимости.",
         parse_mode="Markdown",
-        reply_markup=main_menu(m.from_user.id),
+        reply_markup=keyboard,
     )
 
 @router.message(lambda m: m.text == "🔮 Мой профиль")
