@@ -1350,24 +1350,28 @@ async def stars_successful_payment(message: Message):
     order["status"] = "paid"
     order["paid_at"] = datetime.now().isoformat()
     order["telegram_payment_charge_id"] = payment.telegram_payment_charge_id
-    await _save_payment_order(payload, order)
 
     if order.get("product") != "natal_full":
         user = storage.users.setdefault(str(user_id), {})
         product = order["product"]
-        if product in {"premium_monthly", "premium_yearly"}:
-            expires = grant_subscription(user, product)
-            confirmation = (
-                "💎 *SoulCode Premium активирован!*\n"
-                f"Доступ действует до {expires.astimezone().strftime('%d.%m.%Y %H:%M')}."
-            )
+        processed_payloads = user.setdefault("processed_billing_payloads", [])
+        if payload not in processed_payloads:
+            if product in {"premium_monthly", "premium_yearly"}:
+                expires = grant_subscription(user, product)
+                confirmation = (
+                    "💎 *SoulCode Premium активирован!*\n"
+                    f"Доступ действует до {expires.astimezone().strftime('%d.%m.%Y %H:%M')}."
+                )
+            else:
+                grant_analysis_credit(user, product, 1)
+                confirmation = (
+                    "✅ *Покупка подтверждена!*\n"
+                    f"Добавлен один доступ к продукту: {product}."
+                )
+            processed_payloads.append(payload)
         else:
-            grant_analysis_credit(user, product, 1)
-            confirmation = (
-                "✅ *Покупка подтверждена!*\n"
-                f"Добавлен один доступ к продукту: {product}."
-            )
-        await storage.save_all(force=True)
+            confirmation = "✅ Этот платёж уже учтён в вашем аккаунте."
+        await _save_payment_order(payload, order)
         await PersonalizationEngine.update_user_profile(
             user_id,
             "soulcode_purchase_confirmed",
@@ -1375,6 +1379,8 @@ async def stars_successful_payment(message: Message):
         )
         await message.answer(confirmation, parse_mode="Markdown", reply_markup=main_menu(user_id))
         return
+
+    await _save_payment_order(payload, order)
 
     await PersonalizationEngine.update_user_profile(
         user_id,
