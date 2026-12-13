@@ -1358,13 +1358,13 @@ async def stars_successful_payment(message: Message):
         if product in {"premium_monthly", "premium_yearly"}:
             expires = grant_subscription(user, product)
             confirmation = (
-                "💎 *SoulCode Premium активирован!*\\n"
+                "💎 *SoulCode Premium активирован!*\n"
                 f"Доступ действует до {expires.astimezone().strftime('%d.%m.%Y %H:%M')}."
             )
         else:
             grant_analysis_credit(user, product, 1)
             confirmation = (
-                "✅ *Покупка подтверждена!*\\n"
+                "✅ *Покупка подтверждена!*\n"
                 f"Добавлен один доступ к продукту: {product}."
             )
         await storage.save_all(force=True)
@@ -1407,18 +1407,21 @@ async def stars_successful_payment(message: Message):
 @router.message(Command("paysupport"))
 async def payment_support_handler(message: Message):
     await message.answer(
-        "По вопросам оплаты полной натальной карты напишите администратору бота.",
+        "По вопросам оплаты подписки или отдельных анализов SoulCode, "
+        "а также по вопросам возврата, напишите администратору бота.",
         reply_markup=main_menu(message.from_user.id),
     )
-
 
 @router.message(Command("terms"))
 async def terms_handler(message: Message):
     await message.answer(
-        "Условия покупки полной натальной карты:\n\n"
-        "Оплата производится в Telegram Stars (XTR). "
-        "После подтверждения платежа бот запускает расчёт и формирование персонального отчёта.\n\n"
-        "По вопросам оплаты, возврата или проблем с получением отчёта используйте /paysupport.",
+        "Условия SoulCode:\\n\\n"
+        "Пробный период длится 3 дня с момента первого запуска бота. "
+        "После его окончания расширенные функции доступны по подписке или за отдельную оплату.\\n\\n"
+        "Оплата производится в Telegram Stars (XTR). Подписка предоставляет доступ "
+        "на оплаченный срок и не продлевается автоматически: для продления требуется новая покупка. "
+        "Отдельная покупка предоставляет кредит на соответствующий анализ.\\n\\n"
+        "По вопросам оплаты и возврата используйте /paysupport.",
         reply_markup=main_menu(message.from_user.id),
     )
 
@@ -1716,10 +1719,10 @@ async def premium_status_handler(m: Message):
             )])
     keyboard = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
     if not rows:
-        status_text += "\\n\\nПлатные предложения скоро появятся. Цены пока настраиваются."
+        status_text += "\n\nПлатные предложения скоро появятся. Цены пока настраиваются."
     await storage.save_all(force=True)
     await m.answer(
-        status_text + "\\n\\nПодписка и отдельные покупки доступны после настройки стоимости.",
+        status_text + "\n\nПодписка и отдельные покупки доступны после настройки стоимости.",
         parse_mode="Markdown",
         reply_markup=keyboard,
     )
