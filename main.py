@@ -43,6 +43,7 @@ from agents.forecast_qa import (
     remove_unverified_lunar_sequence_sentences,
 )
 from payments.crypto_pay import create_test_invoice, get_invoice, get_me, CryptoPayError
+from billing import ensure_trial, parse_datetime, access_status
 
 from fastapi import FastAPI, Request, HTTPException, BackgroundTasks, Depends
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -793,6 +794,7 @@ def main_menu(user_id: int = None):
         [KeyboardButton(text="🔮 Мой профиль")],
         [KeyboardButton(text="🔮 Гороскоп"), KeyboardButton(text="🔢 Нумерология")],
         [KeyboardButton(text="💞 Совместимость")],
+        [KeyboardButton(text="💎 SoulCode Premium")],
         [KeyboardButton(text="📅 Изменить дату")],
         [KeyboardButton(text="🌌 Натальный портрет"), KeyboardButton(text="✨ Карта дня")]
     ]
@@ -1585,7 +1587,8 @@ async def start(m: Message):
         storage.users[str(user_id)]["last_active"] = now_str
 
     storage.stats["user_last_activity"][str(user_id)] = now_str
-    await storage.save_all()
+    ensure_trial(storage.users[str(user_id)])
+    await storage.save_all(force=True)
 
     user_name = format_user_name(m.from_user)
 
@@ -1600,6 +1603,41 @@ async def start(m: Message):
 
     await m.answer(welcome_text, reply_markup=main_menu(user_id))
     await PersonalizationEngine.update_user_profile(user_id, "start")
+
+@router.message(lambda m: m.text == "💎 SoulCode Premium")
+async def premium_status_handler(m: Message):
+    user_id = str(m.from_user.id)
+    user = storage.users.setdefault(user_id, {})
+    ensure_trial(user)
+    now = datetime.now().astimezone()
+    trial_end = parse_datetime(user.get("trial_expires_at"))
+    subscription_end = parse_datetime(user.get("subscription_expires_at"))
+
+    if subscription_end and subscription_end > now:
+        status_text = (
+            "💎 *SoulCode Premium активен*\\n"
+            f"Доступ до: {subscription_end.astimezone().strftime('%d.%m.%Y %H:%M')}"
+        )
+    elif trial_end and trial_end > now:
+        remaining = trial_end - now
+        days = max(0, remaining.days)
+        hours = max(0, remaining.seconds // 3600)
+        status_text = (
+            "🎁 *Ваш пробный период активен*\\n"
+            f"Осталось: {days} дн. {hours} ч.\\n"
+            f"Окончание: {trial_end.astimezone().strftime('%d.%m.%Y %H:%M')}"
+        )
+    else:
+        status_text = "Пробный период завершён. Для доступа к расширенным анализам потребуется подписка или отдельная покупка."
+
+    await storage.save_all(force=True)
+    await m.answer(
+        status_text + "\\n\\n"
+        "Модель SoulCode: подписка на месяц или год, а также отдельная покупка анализов. "
+        "Платёжные тарифы будут опубликованы после утверждения цен.",
+        parse_mode="Markdown",
+        reply_markup=main_menu(m.from_user.id),
+    )
 
 @router.message(lambda m: m.text == "🔮 Мой профиль")
 async def profile_main(m: Message):
